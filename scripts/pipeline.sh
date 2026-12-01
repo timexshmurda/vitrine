@@ -117,7 +117,7 @@ fi
 # the app and its extensions, puts them all on groups the signature does have.
 echo "==> building the App Group shim"
 GROUPS_DYLIB="$ROOT/out/SpotifyGlassAppGroups.dylib"
-xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -dynamiclib -fobjc-arc -Os -framework Foundation -framework Security -framework AudioToolbox -Wl,-reexport_library,/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox \
+xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -dynamiclib -fobjc-arc -Os -framework Foundation -framework Security -Wl,-reexport_library,/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox \
   -install_name @rpath/SpotifyGlassAppGroups.dylib -o "$GROUPS_DYLIB" "$ROOT/extension/AppGroups/AppGroups.m"
 FILES+=("$GROUPS_DYLIB")
 
