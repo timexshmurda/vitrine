@@ -1072,23 +1072,45 @@ static void dismissInline(void) {
 
 static BOOL presentInline(UIView *host) {
     UIImageView *coverView = coverImageViewIn(host);
-    if (!coverView) return NO;
-    CGRect cover = [host convertRect:coverView.bounds fromView:coverView];
+    CGRect cover = CGRectNull;
+    if (coverView) cover = [host convertRect:coverView.bounds fromView:coverView];
+    // No image view found: fall back to the frame the geometry search finds, so the
+    // lines still take the cover's place instead of giving up to the full screen.
+    if (CGRectIsNull(cover)) cover = coverFrameFallbackIn(host);
     if (CGRectIsNull(cover) || cover.size.width < 200 || cover.size.height < 200) return NO;
 
-    // Hide the big cover; the lines take its place.
+    // Hide the big cover; the lines take its place. (Best effort: the holder below
+    // is opaque, so the lines stay readable even where the cover cannot be hidden.)
     sg_inlineCover = coverView;
     coverView.alpha = 0;
     SGRPlayerSetCoverHidden(YES);
 
     UIView *holder = [[UIView alloc] initWithFrame:cover];
     holder.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    // Opaque: the big cover behind it must not show through and fight the lines.
+    // The cover art, heavily blurred and darkened, is the background, as in Chroma.
+    holder.backgroundColor = UIColor.blackColor;
+    UIImage *art = SGRNowPlayingArtwork(NULL, NULL);
+    if (art) {
+        UIImageView *bg = [[UIImageView alloc] initWithFrame:holder.bounds];
+        bg.image = art;
+        bg.contentMode = UIViewContentModeScaleAspectFill;
+        bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [holder addSubview:bg];
+        UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
+        blur.frame = holder.bounds;
+        blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [holder addSubview:blur];
+        UIView *dim = [[UIView alloc] initWithFrame:holder.bounds];
+        dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.30];
+        dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [holder addSubview:dim];
+    }
     [host addSubview:holder];
     [host bringSubviewToFront:holder];
 
     // A small cover at the top left to tap to go back to the player, as in Chroma.
     UIButton *back = [UIButton buttonWithType:UIButtonTypeCustom];
-    UIImage *art = SGRNowPlayingArtwork(NULL, NULL);
     if (art) [back setImage:art forState:UIControlStateNormal];
     back.imageView.contentMode = UIViewContentModeScaleAspectFill;
     back.frame = CGRectMake(0, 0, 56, 56);
