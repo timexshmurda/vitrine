@@ -42,10 +42,6 @@ static const CGFloat kTitleFade = 20;          // over how much of its end a tit
 static const CGFloat kThumbTop = 8;            // below the top of the artwork band
 static const CGFloat kLyricsTop = 20;          // between the title row and the first line
 static const CGFloat kLyricsBottom = 8;        // above the progress bar
-// The lines are a surface arriving, not something moving: they come up from just under full size as the
-// room for them opens, and go at once when it closes. An exit the eye waits through reads as a stall.
-static const CGFloat kLyricsEnterScale = 0.96;
-static const NSTimeInterval kLyricsIn = 0.3, kLyricsInDelay = 0.12, kLyricsOut = 0.16;
 // A track that changes while the lines are up has this long to bring its own before they are put away. A
 // look for them still running then is waited out, since a local file's sources are asked one after another,
 // up to 6 s each, with a Musixmatch token fetched first the first time.
@@ -158,21 +154,6 @@ static BOOL keepsTitle(void) {
 
 @end
 
-static SGRPlayerLyricsOverlay *overlayIn(UIView *host) {
-    SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(host, &kOverlayKey);
-    if (!overlay) {
-        overlay = [[SGRPlayerLyricsOverlay alloc] initWithFrame:host.bounds];
-        objc_setAssociatedObject(host, &kOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    // On top of the player: it reaches from under the header row down to the progress bar, so it is over
-    // the covers and the gradients and clear of every control. Under them instead, the mixing background
-    // Spotify keeps between the two (01.txt:72) would be free to draw over the lines.
-    // Kept on top here and in replace(): Spotify adds Mix's transition cards later, over the lines.
-    if (overlay.superview != host) [host addSubview:overlay];
-    else if (host.subviews.lastObject != overlay) [host bringSubviewToFront:overlay];
-    return overlay;
-}
-
 #pragma mark - the measurements
 
 typedef struct {
@@ -224,26 +205,6 @@ static CGRect coverFrameFallbackIn(UIView *host) {
         if (area > bestArea) { bestArea = area; best = frame; }
     });
     return best;
-}
-
-// A layout from the host's own bounds, when nothing of the player can be measured:
-// the cover as a centered square under the header, the lines filling the rest down
-// to where the progress bar sits. The exact numbers are a guess; opening with them
-// beats a button that does nothing.
-static SGRLyricsLayout fallbackLayout(UIView *host) {
-    SGRLyricsLayout l = {0};
-    if (!host || host.bounds.size.height < kLivingHeight) return l;
-    CGFloat w = host.bounds.size.width, h = host.bounds.size.height;
-    CGFloat side = MIN(w - 2 * SGRSideMargin, 340);
-    CGFloat top = 120;
-    l.cover = CGRectMake((w - side) / 2, top, side, side);
-    l.thumb = CGRectMake(SGRSideMargin, top + kThumbTop, kThumbSide, kThumbSide);
-    l.stage = CGRectMake(SGRSideMargin, top + side + kLyricsTop, w - 2 * SGRSideMargin,
-                         h - 180 - (top + side + kLyricsTop));
-    l.lift = -200;
-    l.shift = kThumbSide + kThumbGap;
-    l.ok = l.stage.size.height > kLivingHeight / 2 && l.lift < 0;
-    return l;
 }
 
 static SGRLyricsLayout layoutIn(UIView *host) {
@@ -767,9 +728,7 @@ static void setOpen(BOOL open, BOOL animated) {
         return;
     }
     // The full screen lyrics (Taurus-style) need no measurement of the player, so
-    // they open wherever the overlay's geometry could not be read (9.1.60). The
-    // overlay's geometry path is kept in layoutIn/fallbackLayout for the day it
-    // is measured again; the button opens the full screen view.
+    // they open wherever the overlay's geometry could not be read (9.1.60).
     sg_open = open;
     SGRPlayerLyricsChanged();
     if (open) presentFullscreen(host);
