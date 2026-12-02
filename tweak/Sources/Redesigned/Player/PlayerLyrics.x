@@ -396,15 +396,18 @@ static __weak UIButton *sg_ownLyricsButton;
 
 static void ensureOwnLyricsButton(UIView *host) {
     UIButton *button = sg_ownLyricsButton;
-    if (!button) {
+    // A new player means a new host: the button on the old host is gone with it,
+    // so a button that is not on this host is made fresh here. (This is why the
+    // first button never showed: it was left on a dismissed player.)
+    if (!button || button.superview != host) {
         button = [UIButton buttonWithType:UIButtonTypeSystem];
         [button setTitle:@"Lyrics" forState:UIControlStateNormal];
-        button.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        button.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightBold];
         [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-        button.backgroundColor = [UIColor colorWithWhite:1 alpha:0.18];
-        button.layer.cornerRadius = 18;
-        button.layer.borderWidth = 0.5;
-        button.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.35].CGColor;
+        button.backgroundColor = [UIColor colorWithWhite:1 alpha:0.35];
+        button.layer.cornerRadius = 20;
+        button.layer.borderWidth = 1;
+        button.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.6].CGColor;
         [button sizeToFit];
         [button addTarget:[SGROwnLyricsToggle shared] action:@selector(sgr_toggle:) forControlEvents:UIControlEventTouchUpInside];
         [host addSubview:button];
@@ -412,13 +415,16 @@ static void ensureOwnLyricsButton(UIView *host) {
         sg_ownLyricsButton = button;
         SGLog(@"redesign player: our own lyrics button added");
     }
-    // Bottom center, in the empty middle of the footer band, above the home indicator.
-    // The width adds 16pt of padding each side of the title (no contentEdgeInsets:
-    // it is deprecated and the build treats that as an error).
+    // In the open band above the footer row (clear of the footer glyphs and the
+    // volume slider), centered, above the home indicator. The width adds 16pt of
+    // padding each side of the title (no contentEdgeInsets: it is deprecated and
+    // the build treats that as an error).
+    button.hidden = NO;
+    button.alpha = 1;
     CGSize size = button.bounds.size;
     CGFloat w = size.width + 32;
-    CGFloat h = MAX(size.height, 36);
-    CGFloat y = host.bounds.size.height - host.safeAreaInsets.bottom - h - 10;
+    CGFloat h = MAX(size.height, 40);
+    CGFloat y = host.bounds.size.height - host.safeAreaInsets.bottom - h - 64;
     button.frame = CGRectMake((host.bounds.size.width - w) / 2, y, w, h);
     [host bringSubviewToFront:button];
 }

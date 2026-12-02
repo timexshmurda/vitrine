@@ -130,6 +130,9 @@ void SGRPlayerLyricsChanged(void) {
     SGRPlayerVisualiserUpdate();
     SGRGlyphButton *glyph = sg_lyricsGlyph;
     if (!glyph) return;
+    // Spotify's own lyrics glyph is gone: it takes no tap on 9.1.60, and our own
+    // Lyrics button (PlayerLyrics.x) is the only way into the lyrics now.
+    glyph.hidden = YES;
     BOOL enabled = SGRPlayerLyricsAvailable() || SGRPlayerLyricsOpen(), open = SGRPlayerLyricsOpen();
     BOOL wasOpen = [glyph.glyph.symbol isEqualToString:kLyricsSymbolOpen];
     if (glyph.enabled == enabled && wasOpen == open) return;
@@ -155,6 +158,8 @@ SGRGlyphButton *SGRPlayerLyricsGlyphIn(UIView *host) {
         objc_setAssociatedObject(host, &kLyricsGlyphKey, glyph, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (glyph.superview != host) [host addSubview:glyph];
+    // Hidden: Spotify's glyph takes no tap on 9.1.60; our own Lyrics button is the way in.
+    glyph.hidden = YES;
     if (SGRPlayerSpotifyIcons()) SGRPlayerEncoreGlyphIn(glyph, @"lyrics");
     sg_lyricsGlyph = glyph;
     return glyph;
