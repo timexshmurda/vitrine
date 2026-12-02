@@ -345,6 +345,21 @@ static BOOL askLrcLib(NSString *trackID, void (^done)(SGLyricsResult *lyrics)) {
     return YES;
 }
 
+// LRCLIB for a Spotify track, by the name the player gave it: the same provider the local
+// files ask, but for the track playing rather than a file's tags. Answers NO, asking
+// nothing, when the player has not named the track yet.
+static BOOL askLrcLibForTrack(NSString *trackID, void (^done)(SGLyricsResult *lyrics)) {
+    SGLyricsProvider *lrclib = SGLyricsProviderFor(@"lrclib");
+    SGLyricsQuery *query = SGLyricsQueryFor(trackID);
+    if (!lrclib.ask || !query.title.length || !query.artist.length) return NO;
+    SGLog(@"karaoke: asking LRCLIB for \"%@\" by \"%@\"", query.title, query.artist);
+    lrclib.ask(query, ^(SGLyricsResult *lyrics) {
+        if (lyrics.karaokeLines && !lyrics.provider) lyrics.provider = lrclib.name;
+        done(lyrics);
+    });
+    return YES;
+}
+
 // Main queue only.
 void SGKaraokeRequestLyrics(NSString *trackID) {
     if (!trackID || sg_lyrics[trackID] || [sg_requested containsObject:trackID]) return;
@@ -355,10 +370,6 @@ void SGKaraokeRequestLyrics(NSString *trackID) {
     if (imported) {
         keep(trackID, imported.karaokeLines);
         SGLyricsSetCredit(trackID, imported.provider);
-        return;
-    }
-    if (!sg_ownSources && !local) {
-        requestFromSpotify(trackID);
         return;
     }
     [sg_requested addObject:trackID];
@@ -387,12 +398,45 @@ void SGKaraokeRequestLyrics(NSString *trackID) {
         // Spotify is asked next, so the look goes on; with nothing to ask it with, it is over.
         if (!requestFromSpotify(trackID)) announce(trackID);
     };
+    // A Spotify track's lines come from LRCLIB first: one fast request by the track's name, not
+    // Spotify's own fetch, which never runs while the redesign hides its lyrics page on some
+    // versions. Timed lines from LRCLIB are the answer; a track it has nothing timed for goes on
+    // to the walk, then Spotify's own, exactly as before.
+    if (!local && askLrcLibForTrack(trackID, ^(SGLyricsResult *lyrics) {
+        if (lyrics.karaokeLines && SGKaraokeLinesTiming(lyrics.karaokeLines) != SGKaraokeTimingNone) {
+            [sg_looking removeObject:trackID];
+            [sg_asking removeObject:trackID];
+            [sg_losses removeObjectForKey:trackID];
+            keep(trackID, lyrics.karaokeLines);
+            SGLyricsSetCredit(trackID, lyrics.provider);
+            return;
+        }
+        // Plain text only is kept, as the walk's own plain answer would be, and the walk
+        // answers next when a source of the mod's is on; its timed lines replace these.
+        if (lyrics.karaokeLines) {
+            keep(trackID, lyrics.karaokeLines);
+            SGLyricsSetCredit(trackID, lyrics.provider);
+        }
+        if (sg_ownSources) SGLyricsFetch(trackID, answered);
+        else answered(lyrics);
+    })) return;
     if (sg_ownSources) {
         SGLyricsFetch(trackID, answered);
-    } else if (!askLrcLib(trackID, answered)) {
+    } else if (local) {
+        if (!askLrcLib(trackID, answered)) {
+            [sg_asking removeObject:trackID];
+            [sg_looking removeObject:trackID];
+            announce(trackID);
+        }
+    } else {
+        // No own sources, and LRCLIB had nothing to ask with (the player had not named the
+        // track yet): Spotify's own is the only ask left, as before. Its request adds the track
+        // to the sets itself, so they come off here first; with nothing to ask it with, the
+        // look is over and the waiters are told.
         [sg_asking removeObject:trackID];
         [sg_looking removeObject:trackID];
-        announce(trackID);
+        [sg_requested removeObject:trackID];
+        if (!requestFromSpotify(trackID)) announce(trackID);
     }
 }
 
@@ -482,11 +526,13 @@ void SGKaraokeRememberTrack(SPTPlayerTrack *track, NSString *trackID) {
 // beat of starting it and gives its card list about a second to load, so an answer that is already
 // in is what puts the card there. The track is named here, so no walk waits for a name.
 static void prefetch(SPTPlayerTrack *track, NSString *trackID, SPTPlayerState *state) {
-    // Spotify never asks for a local file's lyrics, so they are asked for and kept here, a source of the
-    // mod's on or not (SGKaraokeRequestLyrics). The state is read on any thread, and the kept lines are
-    // the main queue's.
+    // The track's lines are asked for as it starts — LRCLIB first for a Spotify track, the
+    // sources for a local file — so they are in by the time the glyph is tapped. Spotify never
+    // asks for a local file's lyrics, so they are asked for and kept here, a source of the
+    // mod's on or not (SGKaraokeRequestLyrics). The state is read on any thread, and the kept
+    // lines are the main queue's.
     BOOL local = SGLocalFileIs(trackID);
-    if (local) dispatch_async(dispatch_get_main_queue(), ^{ SGKaraokeRequestLyrics(trackID); });
+    dispatch_async(dispatch_get_main_queue(), ^{ SGKaraokeRequestLyrics(trackID); });
     if (!sg_ownSources) return;
     if (!local) SGLyricsPrefetch(trackID);
     SPTPlayerTrack *next = upNextIn(state);
