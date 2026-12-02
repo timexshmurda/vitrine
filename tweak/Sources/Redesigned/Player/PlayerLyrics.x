@@ -49,7 +49,7 @@ static const NSTimeInterval kLyricsGrace = 3;
 // Below this the player has not laid out yet and nothing can be measured from it.
 static const CGFloat kLivingHeight = 200;
 // The lines on their own: the controls under them fade after this long without a touch.
-static const NSTimeInterval kRest = 4;
+static const NSTimeInterval kRest = 25;
 
 static char kOverlayKey, kPlateKey, kTitleKey, kStackKey;
 static BOOL sg_open;
@@ -298,151 +298,9 @@ static void placeTitleRow(SGRLyricsLayout l) {
     clipTitle(title, room);
 }
 
-// The full screen lyrics, the way Chroma does them: the cover art, heavily blurred
-// and darkened, is the background, with the small cover, title and artist in a header
-// at the top and the karaoke lines below it, and the progress bar and play controls
-// at the bottom, fading away on their own after a while. Tapping the small cover
-// goes back to the player. No measurement of the player is needed -- no cover frame,
-// no title row -- so it opens wherever the overlay's geometry could not be read
-// (9.1.60). The karaoke view reads the track's lines itself (Shared/Lyrics) and syncs
-// them to the player clock.
-static char kFullscreenKey;
-static __weak UIView *sg_fullscreen;   // the container, on the host
-static __weak UIButton *sg_ownLyricsButton;   // our own Lyrics pill, declared here so dismissFullscreen can use it
-static __weak UIImageView *sg_inlineCover;   // the big cover hidden while the lines are inline
-static __weak UIView *sg_inlineHolder;   // the holder for the inline lines, on the host
-static NSTimer *sg_inlineTimer;   // the timer that gives way to the full screen lyrics
-static BOOL sg_inline;   // the lines are inline in the player, in place of the cover
+static __weak UIButton *sg_ownLyricsButton;   // our own Lyrics pill
+static __weak UIImageView *sg_fallbackCover;   // the big cover hidden while the lines are up (9.1.60 fallback)
 
-// The object that closes the full screen lyrics, shared so the close button has a target.
-@interface SGRFullscreenCloser : NSObject
-+ (instancetype)shared;
-- (void)sgr_close:(id)sender;
-@end
-
-@implementation SGRFullscreenCloser
-+ (instancetype)shared {
-    static SGRFullscreenCloser *closer;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ closer = [SGRFullscreenCloser new]; });
-    return closer;
-}
-- (void)sgr_close:(id)sender {
-    if (sg_open) SGRPlayerToggleLyrics();
-}
-@end
-
-// How long the lines stay inline in the player before the player UI fades and
-// the full screen lyrics take over.
-static const NSTimeInterval kFullscreenControlsHideAfter = 25;
-
-static void dismissFullscreen(void) {
-    [sg_fullscreen removeFromSuperview];
-    sg_fullscreen = nil;
-    sg_inlineCover.alpha = 1;
-    sg_inlineCover = nil;
-    SGRPlayerSetCoverHidden(NO);
-    if (sg_ownLyricsButton) sg_ownLyricsButton.alpha = 1;
-}
-
-static void presentFullscreen(UIView *host) {
-    if (sg_fullscreen) return;
-    UIView *container = [[UIView alloc] initWithFrame:host.bounds];
-    container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    // Opaque: the player must not show through and overlap the lines. The cover art,
-    // heavily blurred and darkened, is the background the way Chroma does it.
-    container.backgroundColor = UIColor.blackColor;
-    UIImage *art = SGRNowPlayingArtwork(NULL, NULL);
-    if (art) {
-        UIImageView *bg = [[UIImageView alloc] initWithFrame:container.bounds];
-        bg.image = art;
-        bg.contentMode = UIViewContentModeScaleAspectFill;
-        bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [container addSubview:bg];
-        UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
-        blur.frame = container.bounds;
-        blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [container addSubview:blur];
-        UIView *dim = [[UIView alloc] initWithFrame:container.bounds];
-        dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.30];
-        dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [container addSubview:dim];
-    }
-    container.accessibilityLabel = @"Lyrics";
-
-    CGFloat top = host.safeAreaInsets.top + 12;
-
-    // Close button, top trailing in the safe area.
-    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
-    [close setTitle:@"Done" forState:UIControlStateNormal];
-    close.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
-    [close setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    [close sizeToFit];
-    CGRect cb = close.bounds;
-    close.frame = CGRectMake(host.bounds.size.width - host.safeAreaInsets.right - cb.size.width - 16,
-                             top, cb.size.width, cb.size.height);
-    close.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
-    [close addTarget:[SGRFullscreenCloser shared] action:@selector(sgr_close:) forControlEvents:UIControlEventTouchUpInside];
-    [container addSubview:close];
-
-    // Header: the cover art, small at the top left, with the title and artist beside
-    // it. Tapping the cover goes back: the big cover comes back and the lyrics leave.
-    CGFloat coverSide = 56;
-    UIButton *cover = [UIButton buttonWithType:UIButtonTypeCustom];
-    cover.frame = CGRectMake(SGRSideMargin, top, coverSide, coverSide);
-    cover.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
-    if (art) [cover setImage:art forState:UIControlStateNormal];
-    cover.imageView.contentMode = UIViewContentModeScaleAspectFill;
-    cover.layer.cornerRadius = 8;
-    cover.clipsToBounds = YES;
-    [cover addTarget:[SGRFullscreenCloser shared] action:@selector(sgr_close:) forControlEvents:UIControlEventTouchUpInside];
-    [container addSubview:cover];
-
-    SPTPlayerState *state = SGPlayerState();
-    NSString *titleText = state.track.trackTitle ?: @"";
-    NSString *artistText = state.track.artistName ?: @"";
-    CGFloat textX = SGRSideMargin + coverSide + 12;
-    CGFloat textW = CGRectGetMinX(close.frame) - 12 - textX;
-    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(textX, top + 4, textW, 26)];
-    titleLabel.font = [UIFont systemFontOfSize:20 weight:UIFontWeightBold];
-    titleLabel.textColor = UIColor.whiteColor;
-    titleLabel.text = titleText;
-    titleLabel.numberOfLines = 1;
-    titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    titleLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleBottomMargin;
-    [container addSubview:titleLabel];
-    UILabel *artistLabel = [[UILabel alloc] initWithFrame:CGRectMake(textX, top + 30, textW, 20)];
-    artistLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
-    artistLabel.textColor = [UIColor colorWithWhite:1 alpha:0.7];
-    artistLabel.text = artistText;
-    artistLabel.numberOfLines = 1;
-    artistLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    artistLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleBottomMargin;
-    [container addSubview:artistLabel];
-
-    // The lines fill the player under the header and above the controls. They live
-    // in a holder of their own: the karaoke view dims every sibling it shares a
-    // parent with, so sharing the container would dim the header and the background.
-    CGFloat stageBottom = host.safeAreaInsets.bottom + 12;
-    CGRect stage = UIEdgeInsetsInsetRect(host.bounds, UIEdgeInsetsMake(top + coverSide + 16,
-                                                                        SGRSideMargin,
-                                                                        stageBottom,
-                                                                        SGRSideMargin));
-    UIView *holder = [[UIView alloc] initWithFrame:stage];
-    holder.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [container addSubview:holder];
-    SGRKaraokeView *lyrics = [[SGRKaraokeView alloc] initWithFrame:holder.bounds];
-    lyrics.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    lyrics.keepsSing = YES;
-    [holder addSubview:lyrics];
-    [lyrics syncSiblings];
-
-    [host addSubview:container];
-    [host bringSubviewToFront:container];
-    objc_setAssociatedObject(host, &kFullscreenKey, container, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    sg_fullscreen = container;
-    SGLog(@"redesign player: full screen lyrics up");
-}
 
 // Our own lyrics button, because Spotify's own footer glyph does not take a tap
 // on 9.1.60 and neither does the recognizer put over it. This is a plain UIButton
@@ -629,6 +487,7 @@ static CGRect aloneStage(UIView *host, SGRLyricsLayout l) {
 }
 
 static void setAlone(BOOL alone, BOOL animated);
+static void replace(void);
 
 // A sheet, a menu or an alert over the player: the top controller on screen is not one the player is drawn
 // in. The queue, devices and ⋯ sheets can be presented from the player's topmost parent rather than the
@@ -877,115 +736,46 @@ static UIImageView *coverImageViewIn(UIView *host) {
     return best;
 }
 
-static void dismissInline(void) {
-    [sg_inlineTimer invalidate];
-    sg_inlineTimer = nil;
-    [sg_inlineHolder removeFromSuperview];
-    sg_inlineHolder = nil;
-    sg_inline = NO;
-    sg_inlineCover.alpha = 1;
-    sg_inlineCover = nil;
-    SGRPlayerSetCoverHidden(NO);
-    if (sg_ownLyricsButton) sg_ownLyricsButton.alpha = 1;
-}
-
-static BOOL presentInline(UIView *host) {
-    UIImageView *coverView = coverImageViewIn(host);
-    CGRect cover = CGRectNull;
-    if (coverView) cover = [host convertRect:coverView.bounds fromView:coverView];
-    // No image view found: fall back to the frame the geometry search finds, so the
-    // lines still take the cover's place instead of giving up to the full screen.
-    if (CGRectIsNull(cover)) cover = coverFrameFallbackIn(host);
-    if (CGRectIsNull(cover) || cover.size.width < 200 || cover.size.height < 200) return NO;
-
-    // Hide the big cover; the lines take its place. (Best effort: the holder below
-    // is opaque, so the lines stay readable even where the cover cannot be hidden.)
-    sg_inlineCover = coverView;
-    coverView.alpha = 0;
-    SGRPlayerSetCoverHidden(YES);
-
-    UIView *holder = [[UIView alloc] initWithFrame:cover];
-    holder.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    // Opaque: the big cover behind it must not show through and fight the lines.
-    // The cover art, heavily blurred and darkened, is the background, as in Chroma.
-    holder.backgroundColor = UIColor.blackColor;
-    UIImage *art = SGRNowPlayingArtwork(NULL, NULL);
-    if (art) {
-        UIImageView *bg = [[UIImageView alloc] initWithFrame:holder.bounds];
-        bg.image = art;
-        bg.contentMode = UIViewContentModeScaleAspectFill;
-        bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [holder addSubview:bg];
-        UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
-        blur.frame = holder.bounds;
-        blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [holder addSubview:blur];
-        UIView *dim = [[UIView alloc] initWithFrame:holder.bounds];
-        dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.30];
-        dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [holder addSubview:dim];
-    }
-    [host addSubview:holder];
-    [host bringSubviewToFront:holder];
-
-    // A small cover at the top left to tap to go back to the player, as in Chroma.
-    UIButton *back = [UIButton buttonWithType:UIButtonTypeCustom];
-    if (art) [back setImage:art forState:UIControlStateNormal];
-    back.imageView.contentMode = UIViewContentModeScaleAspectFill;
-    back.frame = CGRectMake(0, 0, 56, 56);
-    back.layer.cornerRadius = 8;
-    back.clipsToBounds = YES;
-    [back addTarget:[SGRFullscreenCloser shared] action:@selector(sgr_close:) forControlEvents:UIControlEventTouchUpInside];
-    [holder addSubview:back];
-
-    UIView *stage = [[UIView alloc] initWithFrame:CGRectMake(0, 64, cover.size.width, cover.size.height - 64)];
-    stage.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [holder addSubview:stage];
-    SGRKaraokeView *lyrics = [[SGRKaraokeView alloc] initWithFrame:stage.bounds];
-    lyrics.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    lyrics.keepsSing = YES;
-    [stage addSubview:lyrics];
-    [lyrics syncSiblings];
-
-    sg_inlineHolder = holder;
-    sg_inline = YES;
-    if (sg_ownLyricsButton) sg_ownLyricsButton.alpha = 0;
-
-    // With no touch for a while, the player UI fades and the full screen lyrics take over.
-    __weak UIView *weakHost = host;
-    sg_inlineTimer = [NSTimer scheduledTimerWithTimeInterval:kFullscreenControlsHideAfter repeats:NO block:^(NSTimer *timer) {
-        UIView *h = weakHost;
-        if (!h || !sg_inline) return;
-        sg_inlineTimer = nil;
-        [sg_inlineHolder removeFromSuperview];
-        sg_inlineHolder = nil;
-        sg_inline = NO;
-        // The cover stays hidden and the pill stays hidden: the lyrics are still up, now full screen.
-        presentFullscreen(h);
-    }];
-    return YES;
-}
 
 static void setOpen(BOOL open, BOOL animated) {
-    // The full screen lyrics go on the player view our Lyrics button sits on, not
-    // on sg_host: sg_host is the NowPlayingViewController's view, which is not the
-    // view on screen, so a container put there opens invisibly (the button showed
-    // and the tap did nothing). The button's superview is the player view.
-    UIView *host = sg_ownLyricsButton.superview ?: sg_host;
+    // The lyrics come to the player itself, the way Taurus does it: an overlay on
+    // the NowPlayingViewController's view (sg_host), placed by replace() on every
+    // layout pass. It shrinks the cover into a thumbnail at the top of the artwork
+    // band, lifts the title up beside it, and fills the room between the title and
+    // the progress bar with the lines. Spotify's own player UI stays in place.
+    // After kRest untouched, setAlone fades the controls (the plain lyrics look);
+    // the Lyrics auto-hide setting decides whether that happens at all.
+    UIView *host = sg_host;
     if (open == sg_open) return;
-    if (!host) {
+    if (!host && open) {
         SGLog(@"redesign player: the lyrics were asked for before the player laid out");
         return;
     }
-    // The lyrics go inline in the player first, in place of the cover, with
-    // Spotify's own player UI still in place; the full screen lyrics are the
-    // fallback wherever the cover cannot be found (9.1.60).
     sg_open = open;
     SGRPlayerLyricsChanged();
     if (open) {
-        if (!presentInline(host)) presentFullscreen(host);
-    } else if (sg_inline) dismissInline();
-    else dismissFullscreen();
+        SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(host, &kOverlayKey);
+        if (!overlay) {
+            overlay = [[SGRPlayerLyricsOverlay alloc] initWithFrame:CGRectZero];
+            objc_setAssociatedObject(host, &kOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        overlay.cover.image = SGRNowPlayingArtwork(NULL, NULL);
+        if (!overlay.superview) [host addSubview:overlay];
+        if (sg_ownLyricsButton) sg_ownLyricsButton.alpha = 0;
+        replace();
+        restartRest();
+    } else {
+        SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(host, &kOverlayKey);
+        [overlay removeFromSuperview];
+        // replace() with sg_open NO puts the title row and the floating chips back.
+        replace();
+        SGRPlayerCoverList().alpha = 1;
+        sg_fallbackCover.alpha = 1;
+        sg_fallbackCover = nil;
+        SGRPlayerSetCoverHidden(NO);
+        if (sg_ownLyricsButton) sg_ownLyricsButton.alpha = 1;
+        setAlone(NO, NO);
+    }
     SGLog(@"redesign player: lyrics %@", open ? @"up" : @"away");
 }
 
@@ -1040,6 +830,13 @@ static void replace(void) {
     overlay.cover.layer.cornerRadius = thumbRadius(l, YES);
     overlay.lyrics.frame = overlay.stage.bounds;
     SGRPlayerCoverList().alpha = 0;
+    // The tilt tracking does not find the cover on 9.1.60, so the list above is
+    // nil and the cover stays. Hide the cover image view the fallback finds.
+    UIImageView *fallbackCover = coverImageViewIn(host);
+    if (fallbackCover) {
+        sg_fallbackCover = fallbackCover;
+        fallbackCover.alpha = 0;
+    }
 }
 
 #pragma mark - the units
