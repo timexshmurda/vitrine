@@ -191,9 +191,26 @@ static CGRect untransformed(UIView *view, UIView *host) {
     return CGRectOffset(frame, -t.tx, -t.ty);
 }
 
+// A unit's view by the controller class that owns it, when the hooked
+// controller has not been seen: the unit's hook did not fire on this
+// version, or the player was rebuilt under it. The same suffixes
+// fadingViews reads.
+static UIView *unitViewIn(UIView *host, NSString *suffix) {
+    __block UIView *found = nil;
+    SGForEachView(host, ^(UIView *view) {
+        if (found) return;
+        UIResponder *owner = view.nextResponder;
+        if (![owner isKindOfClass:UIViewController.class] || ((UIViewController *)owner).viewIfLoaded != view) return;
+        if ([NSStringFromClass(owner.class) hasSuffix:suffix]) found = view;
+    });
+    return found;
+}
+
 static SGRLyricsLayout layoutIn(UIView *host) {
     SGRLyricsLayout l = {0};
     UIView *info = sg_info.viewIfLoaded, *duration = sg_duration.viewIfLoaded, *title = sg_titleElement;
+    if (!info) info = unitViewIn(host, @"InformationElementsUnit");
+    if (!duration) duration = unitViewIn(host, @"DurationElementUnit");
     if (!host || host.bounds.size.height < kLivingHeight || !info || !duration) return l;
     CGRect area = SGRPlayerArtworkAreaIn(host), cover = SGRPlayerCoverFrameIn(host);
     if (CGRectIsNull(area) || CGRectIsNull(cover)) return l;
@@ -531,8 +548,9 @@ static void restartRest(void) {
 // The footer's lyrics glyph does not get its touches on some Spotify versions (9.1.60): the
 // footer is translated down and the tap never reaches the Kit's button, so the glyph looks
 // alive and does nothing. A recognizer on the player itself catches a tap over the glyph
-// and toggles the lyrics. It stands down for a touch the button itself took, so a working
-// button never toggles twice.
+// and toggles the lyrics. It stands down for a touch an enabled button itself took, so a
+// working button never toggles twice; a dimmed one takes no touch, so the recognizer takes
+// it instead.
 @interface SGRPlayerLyricsGlyphTap : UITapGestureRecognizer <UIGestureRecognizerDelegate>
 @end
 
@@ -547,10 +565,12 @@ static void restartRest(void) {
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
     return YES;
 }
-// The button took this touch: leave it to the button.
+// The button took this touch and will fire: leave it to the button. A
+// disabled button takes no touch, so the recognizer takes it instead and
+// the tap still toggles the lyrics, rather than both paths standing down.
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {
     for (UIView *v = touch.view; v; v = v.superview) {
-        if ([v isKindOfClass:SGRGlyphButton.class]) return NO;
+        if ([v isKindOfClass:SGRGlyphButton.class]) return !((SGRGlyphButton *)v).enabled;
     }
     return YES;
 }
@@ -638,12 +658,12 @@ static void setOpen(BOOL open, BOOL animated) {
         SGLog(@"redesign player: the lyrics have nowhere to go (stage %.0fx%.0f, lift %.0f)", l.stage.size.width, l.stage.size.height, l.lift);
         return;
     }
-    // The thumbnail is the Kit's picture drawn again, and Spotify's cover goes as it appears: without a
-    // picture there would be a hole where the cover was, so the cover stays and the lyrics wait.
-    UIImage *picture = SGRNowPlayingArtwork(NULL, NULL);
-    if (open && !picture) {
-        SGLog(@"redesign player: no artwork read yet, the lyrics stay down");
-        return;
+    // The thumbnail is the Kit's picture drawn again, and Spotify's cover goes as it appears. A
+    // picture not read yet does not keep the lyrics down: the cover is filled in when the artwork
+    // arrives (the notification observer at the bottom), and a blank thumbnail until then beats a
+    // button that does nothing.
+    if (open && !SGRNowPlayingArtwork(NULL, NULL)) {
+        SGLog(@"redesign player: no artwork read yet, opening without it");
     }
     if (!open) setAlone(NO, NO);
     sg_open = open;
