@@ -782,7 +782,11 @@ static void setAlone(BOOL alone, BOOL animated) {
 }
 
 static void setOpen(BOOL open, BOOL animated) {
-    UIView *host = sg_host;
+    // The full screen lyrics go on the player view our Lyrics button sits on, not
+    // on sg_host: sg_host is the NowPlayingViewController's view, which is not the
+    // view on screen, so a container put there opens invisibly (the button showed
+    // and the tap did nothing). The button's superview is the player view.
+    UIView *host = sg_ownLyricsButton.superview ?: sg_host;
     if (open == sg_open) return;
     if (!host) {
         SGLog(@"redesign player: the lyrics were asked for before the player laid out");
