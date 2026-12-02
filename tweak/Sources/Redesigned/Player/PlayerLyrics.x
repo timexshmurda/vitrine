@@ -394,7 +394,7 @@ static __weak UIButton *sg_ownLyricsButton;
 }
 @end
 
-static void ensureOwnLyricsButton(UIView *host) {
+void SGROwnLyricsButtonIn(UIView *host) {
     UIButton *button = sg_ownLyricsButton;
     // A new player means a new host: the button on the old host is gone with it,
     // so a button that is not on this host is made fresh here. (This is why the
@@ -867,7 +867,6 @@ static void replace(void) {
         [host addGestureRecognizer:[SGRPlayerLyricsGlyphTap new]];
         SGLog(@"redesign player: the lyrics have the player's view %.0fx%.0f", host.bounds.size.width, host.bounds.size.height);
     }
-    ensureOwnLyricsButton(host);
     replace();
 }
 

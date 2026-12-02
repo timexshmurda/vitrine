@@ -131,8 +131,9 @@ void SGRPlayerLyricsChanged(void) {
     SGRGlyphButton *glyph = sg_lyricsGlyph;
     if (!glyph) return;
     // Spotify's own lyrics glyph is gone: it takes no tap on 9.1.60, and our own
-    // Lyrics button (PlayerLyrics.x) is the only way into the lyrics now.
-    glyph.hidden = YES;
+    // Lyrics button (PlayerLyrics.x) is the only way into the lyrics now. Faded, not
+    // hidden: setting hidden on a view inside Spotify's Encore stacks crashes.
+    glyph.alpha = 0;
     BOOL enabled = SGRPlayerLyricsAvailable() || SGRPlayerLyricsOpen(), open = SGRPlayerLyricsOpen();
     BOOL wasOpen = [glyph.glyph.symbol isEqualToString:kLyricsSymbolOpen];
     if (glyph.enabled == enabled && wasOpen == open) return;
@@ -158,8 +159,9 @@ SGRGlyphButton *SGRPlayerLyricsGlyphIn(UIView *host) {
         objc_setAssociatedObject(host, &kLyricsGlyphKey, glyph, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (glyph.superview != host) [host addSubview:glyph];
-    // Hidden: Spotify's glyph takes no tap on 9.1.60; our own Lyrics button is the way in.
-    glyph.hidden = YES;
+    // Faded out, not hidden: Spotify's glyph takes no tap on 9.1.60; our own Lyrics
+    // button is the way in. (hidden on a view inside Spotify's Encore stacks crashes.)
+    glyph.alpha = 0;
     if (SGRPlayerSpotifyIcons()) SGRPlayerEncoreGlyphIn(glyph, @"lyrics");
     sg_lyricsGlyph = glyph;
     return glyph;
@@ -488,6 +490,12 @@ void SGRPlayerLowerRow(UIView *row) {
     CGFloat queueFrom = SGRPlayerTranslateArranged(arrangedAround(queue, host), queue, CGPointMake(CGRectGetMidX(queue.bounds), CGRectGetMidY(queue.bounds)), host, round(width * (rtl ? kLeading : kTrailing)));
 
     SGRPlayerLowerRow(host);
+    // Our own Lyrics button goes on the player view (the stack's parent), not on this
+    // footer row: the row is a short band, and the button sits in the open space
+    // above it. The footer is the unit that provably draws on the player, so its
+    // layout is what places the button. The player is the stack's parent.
+    UIView *stack = host.superview, *player = stack.superview;
+    if ([stack isKindOfClass:UIStackView.class] && player) SGROwnLyricsButtonIn(player);
     SGRPlayerCoverConnect(arrangedAround(connect, host), glyph);
 
     static dispatch_once_t once;
