@@ -337,6 +337,76 @@ static void placeTitleRow(SGRLyricsLayout l) {
     clipTitle(title, room);
 }
 
+// The full screen lyrics, the way Taurus does them: the karaoke view fills the
+// player over a dark scrim, with a close button. No measurement of the player is
+// needed -- no cover frame, no title row, no progress bar -- so it opens wherever
+// the overlay's geometry could not be read (9.1.60). The karaoke view reads the
+// track's lines itself (Shared/Lyrics) and syncs them to the player clock.
+static char kFullscreenKey;
+static __weak UIView *sg_fullscreen;   // the container, on the host
+
+// The object that closes the full screen lyrics, shared so the close button has a target.
+@interface SGRFullscreenCloser : NSObject
++ (instancetype)shared;
+- (void)sgr_close:(id)sender;
+@end
+
+@implementation SGRFullscreenCloser
++ (instancetype)shared {
+    static SGRFullscreenCloser *closer;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ closer = [SGRFullscreenCloser new]; });
+    return closer;
+}
+- (void)sgr_close:(id)sender {
+    if (sg_open) SGRPlayerToggleLyrics();
+}
+@end
+
+static void dismissFullscreen(void) {
+    [sg_fullscreen removeFromSuperview];
+    sg_fullscreen = nil;
+}
+
+static void presentFullscreen(UIView *host) {
+    if (sg_fullscreen) return;
+    UIView *container = [[UIView alloc] initWithFrame:host.bounds];
+    container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    container.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
+    container.accessibilityLabel = @"Lyrics";
+
+    // Close button, top trailing in the safe area.
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+    [close setTitle:@"Done" forState:UIControlStateNormal];
+    close.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    [close setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    [close sizeToFit];
+    CGRect cb = close.bounds;
+    CGFloat top = host.safeAreaInsets.top + 12;
+    close.frame = CGRectMake(host.bounds.size.width - host.safeAreaInsets.right - cb.size.width - 16,
+                             top, cb.size.width, cb.size.height);
+    close.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+    [close addTarget:[SGRFullscreenCloser shared] action:@selector(sgr_close:) forControlEvents:UIControlEventTouchUpInside];
+    [container addSubview:close];
+
+    // The lines fill the player under the close button and above the home indicator.
+    CGRect stage = UIEdgeInsetsInsetRect(host.bounds, UIEdgeInsetsMake(top + cb.size.height + 8,
+                                                                        SGRSideMargin,
+                                                                        host.safeAreaInsets.bottom + 8,
+                                                                        SGRSideMargin));
+    SGRKaraokeView *lyrics = [[SGRKaraokeView alloc] initWithFrame:stage];
+    lyrics.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    lyrics.keepsSing = YES;
+    [container addSubview:lyrics];
+    [lyrics syncSiblings];
+
+    [host addSubview:container];
+    [host bringSubviewToFront:container];
+    objc_setAssociatedObject(host, &kFullscreenKey, container, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    sg_fullscreen = container;
+    SGLog(@"redesign player: full screen lyrics up");
+}
+
 #pragma mark - opening and closing
 
 BOOL SGRPlayerLyricsAvailable(void) {
@@ -696,104 +766,15 @@ static void setOpen(BOOL open, BOOL animated) {
         SGLog(@"redesign player: the lyrics were asked for before the player laid out");
         return;
     }
-    SGRLyricsLayout l = layoutIn(host);
-    if (open && !l.ok) {
-        // Still nowhere to go: open on the host's own bounds rather than stay dead.
-        l = fallbackLayout(host);
-        if (!l.ok) {
-            SGLog(@"redesign player: the lyrics have nowhere to go (stage %.0fx%.0f, lift %.0f)", l.stage.size.width, l.stage.size.height, l.lift);
-            return;
-        }
-        SGLog(@"redesign player: opening on the host's bounds, the player could not be measured");
-    }
-    // The thumbnail is the Kit's picture drawn again, and Spotify's cover goes as it appears. A
-    // picture not read yet does not keep the lyrics down: the cover is filled in when the artwork
-    // arrives (the notification observer at the bottom), and a blank thumbnail until then beats a
-    // button that does nothing.
-    if (open && !SGRNowPlayingArtwork(NULL, NULL)) {
-        SGLog(@"redesign player: no artwork read yet, opening without it");
-    }
-    if (!open) setAlone(NO, NO);
+    // The full screen lyrics (Taurus-style) need no measurement of the player, so
+    // they open wherever the overlay's geometry could not be read (9.1.60). The
+    // overlay's geometry path is kept in layoutIn/fallbackLayout for the day it
+    // is measured again; the button opens the full screen view.
     sg_open = open;
     SGRPlayerLyricsChanged();
-
-    SGRPlayerLyricsOverlay *overlay = overlayIn(host);
-    place(overlay, host, l);
-    CGAffineTransform away = thumbTransform(l);
-    // Over an animated artwork the cover is hidden, so the thumbnail fades where it sits rather than flying
-    // to or from an empty slot.
-    BOOL fades = SGRPlayerMotionShowing();
-    // The state it starts from, so the animation has both ends of every value and nothing jumps into it.
-    overlay.thumb.transform = open && !fades ? CGAffineTransformIdentity : away;
-    overlay.thumb.alpha = open && fades ? 0 : 1;
-    overlay.cover.layer.cornerRadius = thumbRadius(l, fades || !open);
-    // Under Reduce Motion the lines only fade, without growing.
-    CGAffineTransform entering = SGRReduceMotion() ? CGAffineTransformIdentity : CGAffineTransformMakeScale(kLyricsEnterScale, kLyricsEnterScale);
-    if (open) {
-        overlay.cover.image = SGRNowPlayingArtwork(NULL, NULL);
-        overlay.stage.alpha = 0;
-        overlay.stage.transform = entering;
-        // Once a drag, as it starts: the lines resize then and not again under the finger. Scrolling on hides,
-        // not under VoiceOver, which keeps the controls up, nor under a sheet; scrolling back brings them back.
-        overlay.lyrics.browsingBegan = ^(BOOL onward) {
-            if (!onward) setAlone(NO, YES);
-            else if (!UIAccessibilityIsVoiceOverRunning() && !coveredBySheet()) setAlone(YES, YES);
-        };
-        // Spotify's cover goes the moment the redesign's own takes its place: the same picture at the
-        // same size with the same corners, so there is nothing to see in the swap. Coming back it waits
-        // for the thumbnail to land on it, or the two would be on screen at once, one of them half size.
-        SGRPlayerCoverList().alpha = 0;
-    }
-
-    // Moves and fades apart, as in setAlone: Reduce Motion takes the move and keeps the thumbnail's fade over
-    // an animated artwork and the chips'.
-    void (^move)(void) = ^{
-        overlay.thumb.transform = open || fades ? away : CGAffineTransformIdentity;
-        overlay.cover.layer.cornerRadius = thumbRadius(l, open || fades);
-        placeTitleRow(l);
-    };
-    void (^fade)(void) = ^{
-        overlay.thumb.alpha = !open && fades ? 0 : 1;
-        sg_floating.viewIfLoaded.alpha = open ? 0 : 1;
-    };
-    void (^show)(void) = ^{
-        overlay.stage.alpha = open ? 1 : 0;
-        overlay.stage.transform = open ? CGAffineTransformIdentity : entering;
-    };
-    void (^settled)(BOOL) = ^(BOOL finished) {
-        sg_moving = NO;
-        if (sg_open) return;   // opened again while it was going away
-        SGRPlayerCoverList().alpha = 1;
-        [overlay removeFromSuperview];
-    };
-
-    if (!animated) {
-        move();
-        fade();
-        show();
-        settled(YES);
-    } else {
-        sg_moving = YES;
-        // Settled once both the layout transition and the fade are done.
-        __block NSInteger running = 2;
-        void (^done)(BOOL) = ^(BOOL finished) {
-            if (--running == 0) settled(finished);
-        };
-        SGRAnimateLayout(host, move, done);
-        SGRAnimate(SGRMotionFade, fade, done);
-        // The lines come in behind the cover leaving, and go before it comes back.
-        [UIView animateWithDuration:open ? kLyricsIn : kLyricsOut delay:open ? kLyricsInDelay : 0
-                            options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState
-                         animations:show completion:nil];
-    }
-    if (open) restartRest();
-    else {
-        [sg_rest invalidate];
-        sg_rest = nil;
-    }
-    SGLog(@"redesign player: lyrics %@, thumbnail %.0fx%.0f at %.0f,%.0f, title row up %.0f and right %.0f, lines %.0fx%.0f",
-          open ? @"up" : @"away", l.thumb.size.width, l.thumb.size.height, l.thumb.origin.x, l.thumb.origin.y,
-          -l.lift, l.shift, l.stage.size.width, l.stage.size.height);
+    if (open) presentFullscreen(host);
+    else dismissFullscreen();
+    SGLog(@"redesign player: lyrics %@", open ? @"up" : @"away");
 }
 
 void SGRPlayerToggleLyrics(void) {
