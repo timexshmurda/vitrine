@@ -56,6 +56,35 @@ static BOOL sg_open;
 static BOOL sg_wantOpen;               // the glyph was tapped while the lines were still coming in
 static BOOL sg_moving;                      // the transition is in flight, so no layout pass may re-place it
 static __weak UIView *sg_host;              // SPTNowPlayingView
+
+// The view the player is actually drawn in. The button we add sits on it, so it is
+// the view the overlay must be on too: a container put on sg_host (the view
+// controller's view) opens invisibly on 9.1.60, the way the full screen container
+// did before Build #13 moved it to the button's superview.
+static __weak UIButton *sg_ownLyricsButton;   // our own Lyrics pill (defined below)
+static UIView *sg_playerHost(void) {
+    return sg_ownLyricsButton.superview ?: sg_host;
+}
+
+// A small on-screen readout of the lyrics layout, so a phone test shows what the
+// overlay measured instead of leaving us to guess. Temporary: remove once the
+// overlay opens reliably.
+static UILabel *sg_diag;
+static void sg_showDiag(UIView *host, NSString *text) {
+    if (!host) return;
+    if (!sg_diag) {
+        sg_diag = [[UILabel alloc] initWithFrame:CGRectMake(8, 44, host.bounds.size.width - 16, 120)];
+        sg_diag.numberOfLines = 0;
+        sg_diag.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+        sg_diag.textColor = UIColor.whiteColor;
+        sg_diag.backgroundColor = [UIColor colorWithWhite:0 alpha:0.75];
+        sg_diag.layer.cornerRadius = 8;
+        sg_diag.clipsToBounds = YES;
+    }
+    sg_diag.text = text;
+    if (sg_diag.superview != host) [host addSubview:sg_diag];
+    [host bringSubviewToFront:sg_diag];
+}
 static __weak UIViewController *sg_info, *sg_duration, *sg_floating, *sg_header;
 static __weak UIView *sg_titleElement;      // the arranged element view holding the title and the artist
 static __weak UIViewController *sg_player;  // NowPlayingViewController, whose units the controls are
@@ -212,14 +241,18 @@ static SGRLyricsLayout layoutIn(UIView *host) {
     UIView *info = sg_info.viewIfLoaded, *duration = sg_duration.viewIfLoaded, *title = sg_titleElement;
     if (!info) info = unitViewIn(host, @"InformationElementsUnit");
     if (!duration) duration = unitViewIn(host, @"DurationElementUnit");
-    if (!host || host.bounds.size.height < kLivingHeight || !info || !duration) return l;
+    if (!host || host.bounds.size.height < kLivingHeight) return l;
     CGRect area = SGRPlayerArtworkAreaIn(host), cover = SGRPlayerCoverFrameIn(host);
     if (CGRectIsNull(area) || CGRectIsNull(cover)) {
         cover = coverFrameFallbackIn(host);
         if (!CGRectIsNull(cover)) area = CGRectMake(0, CGRectGetMinY(cover), host.bounds.size.width, CGRectGetHeight(cover));
     }
     if (CGRectIsNull(area) || CGRectIsNull(cover)) return l;
-    CGRect row = untransformed(info, host), bar = untransformed(duration, host);
+    // The units are not required any more: if one is missing, the row is taken
+    // from just under the cover and the bar from the bottom safe area, so the
+    // overlay still places instead of refusing to open at all.
+    CGRect row = info ? untransformed(info, host) : CGRectMake(CGRectGetMinX(area), CGRectGetMaxY(cover) + 8, area.size.width, 44);
+    CGRect bar = duration ? untransformed(duration, host) : CGRectMake(0, CGRectGetMaxY(host.bounds) - host.safeAreaInsets.bottom - 60, host.bounds.size.width, 20);
     // The thumbnail takes the title's own leading edge, so the two line up down the page.
     CGFloat leading = title ? CGRectGetMinX(untransformed(title, host)) : CGRectGetMinX(area) + SGRSideMargin;
     l.cover = cover;
@@ -298,7 +331,6 @@ static void placeTitleRow(SGRLyricsLayout l) {
     clipTitle(title, room);
 }
 
-static __weak UIButton *sg_ownLyricsButton;   // our own Lyrics pill
 static __weak UIImageView *sg_fallbackCover;   // the big cover hidden while the lines are up (9.1.60 fallback)
 
 
@@ -745,7 +777,7 @@ static void setOpen(BOOL open, BOOL animated) {
     // the progress bar with the lines. Spotify's own player UI stays in place.
     // After kRest untouched, setAlone fades the controls (the plain lyrics look);
     // the Lyrics auto-hide setting decides whether that happens at all.
-    UIView *host = sg_host;
+    UIView *host = sg_playerHost();
     if (open == sg_open) return;
     if (!host && open) {
         SGLog(@"redesign player: the lyrics were asked for before the player laid out");
@@ -764,9 +796,18 @@ static void setOpen(BOOL open, BOOL animated) {
         if (sg_ownLyricsButton) sg_ownLyricsButton.alpha = 0;
         replace();
         restartRest();
+        SGRLyricsLayout dl = layoutIn(host);
+        sg_showDiag(host, [NSString stringWithFormat:@"host %.0fx%.0f btnHost %@\ninfo %@ dur %@ title %@\ncover %.0fx%.0f ok %@ stageH %.0f lift %.0f\nlines %@ overlay %@",
+            host.bounds.size.width, host.bounds.size.height,
+            sg_ownLyricsButton.superview ? @"Y" : @"N",
+            sg_info.viewIfLoaded ? @"Y" : @"N", sg_duration.viewIfLoaded ? @"Y" : @"N", sg_titleElement ? @"Y" : @"N",
+            dl.cover.size.width, dl.cover.size.height, dl.ok ? @"Y" : @"N", dl.stage.size.height, dl.lift,
+            SGKaraokeLinesForTrack(SGKaraokePlayingTrack()) ? @"Y" : @"N",
+            NSStringFromCGRect(overlay.frame)]);
     } else {
         SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(host, &kOverlayKey);
         [overlay removeFromSuperview];
+        if (sg_diag) [sg_diag removeFromSuperview];
         // replace() with sg_open NO puts the title row and the floating chips back.
         replace();
         SGRPlayerCoverList().alpha = 1;
@@ -807,7 +848,7 @@ void SGRPlayerToggleLyrics(void) {
 // A layout pass, a new track or a turn of the phone: the state is put back where it belongs without
 // animating, since the frames it is measured from have just changed.
 static void replace(void) {
-    UIView *host = sg_host;
+    UIView *host = sg_playerHost();
     if (!host || sg_moving) return;   // a pass in the middle of the transition would cut it short
     // Closed, placeTitleRow reads nothing of the layout, so the cover is not measured for it.
     SGRLyricsLayout l = sg_open ? layoutIn(host) : (SGRLyricsLayout){0};
