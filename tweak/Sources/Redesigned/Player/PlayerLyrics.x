@@ -206,6 +206,46 @@ static UIView *unitViewIn(UIView *host, NSString *suffix) {
     return found;
 }
 
+// The cover when the tilt view is not the one showing it (9.1.60): the largest
+// roughly square image view in the upper part of the player is the cover Spotify
+// draws. A blurred background is full screen and a glyph is small, so neither
+// qualifies; the cover is the big square in the upper half.
+static CGRect coverFrameFallbackIn(UIView *host) {
+    __block CGRect best = CGRectNull;
+    __block CGFloat bestArea = 0;
+    SGForEachView(host, ^(UIView *view) {
+        if (![view isKindOfClass:UIImageView.class]) return;
+        CGRect frame = [view convertRect:view.bounds toView:host];
+        CGFloat w = frame.size.width, h = frame.size.height;
+        if (w < 200 || w > 400 || h < 200 || h > 400) return;
+        if (w / h < 0.8 || w / h > 1.25) return;
+        if (CGRectGetMinY(frame) > host.bounds.size.height * 0.6) return;
+        CGFloat area = w * h;
+        if (area > bestArea) { bestArea = area; best = frame; }
+    });
+    return best;
+}
+
+// A layout from the host's own bounds, when nothing of the player can be measured:
+// the cover as a centered square under the header, the lines filling the rest down
+// to where the progress bar sits. The exact numbers are a guess; opening with them
+// beats a button that does nothing.
+static SGRLyricsLayout fallbackLayout(UIView *host) {
+    SGRLyricsLayout l = {0};
+    if (!host || host.bounds.size.height < kLivingHeight) return l;
+    CGFloat w = host.bounds.size.width, h = host.bounds.size.height;
+    CGFloat side = MIN(w - 2 * SGRSideMargin, 340);
+    CGFloat top = 120;
+    l.cover = CGRectMake((w - side) / 2, top, side, side);
+    l.thumb = CGRectMake(SGRSideMargin, top + kThumbTop, kThumbSide, kThumbSide);
+    l.stage = CGRectMake(SGRSideMargin, top + side + kLyricsTop, w - 2 * SGRSideMargin,
+                         h - 180 - (top + side + kLyricsTop));
+    l.lift = -200;
+    l.shift = kThumbSide + kThumbGap;
+    l.ok = l.stage.size.height > kLivingHeight / 2 && l.lift < 0;
+    return l;
+}
+
 static SGRLyricsLayout layoutIn(UIView *host) {
     SGRLyricsLayout l = {0};
     UIView *info = sg_info.viewIfLoaded, *duration = sg_duration.viewIfLoaded, *title = sg_titleElement;
@@ -213,6 +253,10 @@ static SGRLyricsLayout layoutIn(UIView *host) {
     if (!duration) duration = unitViewIn(host, @"DurationElementUnit");
     if (!host || host.bounds.size.height < kLivingHeight || !info || !duration) return l;
     CGRect area = SGRPlayerArtworkAreaIn(host), cover = SGRPlayerCoverFrameIn(host);
+    if (CGRectIsNull(area) || CGRectIsNull(cover)) {
+        cover = coverFrameFallbackIn(host);
+        if (!CGRectIsNull(cover)) area = CGRectMake(0, CGRectGetMinY(cover), host.bounds.size.width, CGRectGetHeight(cover));
+    }
     if (CGRectIsNull(area) || CGRectIsNull(cover)) return l;
     CGRect row = untransformed(info, host), bar = untransformed(duration, host);
     // The thumbnail takes the title's own leading edge, so the two line up down the page.
@@ -565,13 +609,12 @@ static void restartRest(void) {
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
     return YES;
 }
-// The button took this touch and will fire: leave it to the button. A
-// disabled button takes no touch, so the recognizer takes it instead and
-// the tap still toggles the lyrics, rather than both paths standing down.
+// The button takes a touch it is hit by and fires; the recognizer takes a tap
+// over the glyph that the button never sees (the footer is translated down on
+// some versions, so the tap lands on the reach band or the player instead). It
+// takes every touch and lets sgr_tapped sort out whether it was over the glyph:
+// a tap both took toggles once, since the toggle ignores a second call this soon.
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {
-    for (UIView *v = touch.view; v; v = v.superview) {
-        if ([v isKindOfClass:SGRGlyphButton.class]) return !((SGRGlyphButton *)v).enabled;
-    }
     return YES;
 }
 - (void)sgr_tapped {
@@ -655,8 +698,13 @@ static void setOpen(BOOL open, BOOL animated) {
     }
     SGRLyricsLayout l = layoutIn(host);
     if (open && !l.ok) {
-        SGLog(@"redesign player: the lyrics have nowhere to go (stage %.0fx%.0f, lift %.0f)", l.stage.size.width, l.stage.size.height, l.lift);
-        return;
+        // Still nowhere to go: open on the host's own bounds rather than stay dead.
+        l = fallbackLayout(host);
+        if (!l.ok) {
+            SGLog(@"redesign player: the lyrics have nowhere to go (stage %.0fx%.0f, lift %.0f)", l.stage.size.width, l.stage.size.height, l.lift);
+            return;
+        }
+        SGLog(@"redesign player: opening on the host's bounds, the player could not be measured");
     }
     // The thumbnail is the Kit's picture drawn again, and Spotify's cover goes as it appears. A
     // picture not read yet does not keep the lyrics down: the cover is filled in when the artwork
@@ -749,6 +797,12 @@ static void setOpen(BOOL open, BOOL animated) {
 }
 
 void SGRPlayerToggleLyrics(void) {
+    // A tap the button and the recognizer both took fires twice at once; the second
+    // would close what the first opened. Ignore a toggle this soon after one.
+    static NSTimeInterval lastToggle;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - lastToggle < 0.25) return;
+    lastToggle = now;
     if (sg_open) {
         sg_wantOpen = NO;
         setOpen(NO, YES);
