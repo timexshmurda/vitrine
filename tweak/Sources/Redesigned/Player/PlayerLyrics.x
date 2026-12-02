@@ -527,6 +527,47 @@ static void restartRest(void) {
 }
 @end
 
+// The footer's lyrics glyph does not get its touches on some Spotify versions (9.1.60): the
+// footer is translated down and the tap never reaches the Kit's button, so the glyph looks
+// alive and does nothing. A recognizer on the player itself catches a tap over the glyph
+// and toggles the lyrics. It stands down for a touch the button itself took, so a working
+// button never toggles twice.
+@interface SGRPlayerLyricsGlyphTap : UITapGestureRecognizer <UIGestureRecognizerDelegate>
+@end
+
+@implementation SGRPlayerLyricsGlyphTap
+- (instancetype)init {
+    if (!(self = [super initWithTarget:self action:@selector(sgr_tapped)])) return nil;
+    self.delegate = self;
+    self.cancelsTouchesInView = NO;
+    self.delaysTouchesEnded = NO;
+    return self;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+// The button took this touch: leave it to the button.
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)recognizer shouldReceiveTouch:(UITouch *)touch {
+    for (UIView *v = touch.view; v; v = v.superview) {
+        if ([v isKindOfClass:SGRGlyphButton.class]) return NO;
+    }
+    return YES;
+}
+- (void)sgr_tapped {
+    UIView *host = sg_host;
+    if (!host) return;
+    __block SGRGlyphButton *glyph = nil;
+    SGForEachView(host, ^(UIView *view) {
+        if (!glyph && [view isKindOfClass:SGRGlyphButton.class]
+            && [((SGRGlyphButton *)view).accessibilityLabel isEqualToString:@"Lyrics"]) glyph = (SGRGlyphButton *)view;
+    });
+    if (!glyph || !glyph.window || !glyph.enabled) return;
+    CGPoint point = [self locationInView:host];
+    CGRect frame = [glyph convertRect:glyph.bounds toView:host];
+    if (CGRectContainsPoint(CGRectInset(frame, -8, -8), point)) SGRPlayerToggleLyrics();
+}
+@end
+
 static void setAlone(BOOL alone, BOOL animated) {
     UIView *host = sg_host;
     if (alone == sg_alone || !host || (alone && !sg_open)) return;
@@ -732,6 +773,7 @@ static void replace(void) {
         SGRPlayerWake *wake = [SGRPlayerWake new];
         [host addGestureRecognizer:wake];
         sg_wake = wake;
+        [host addGestureRecognizer:[SGRPlayerLyricsGlyphTap new]];
         SGLog(@"redesign player: the lyrics have the player's view %.0fx%.0f", host.bounds.size.width, host.bounds.size.height);
     }
     replace();
