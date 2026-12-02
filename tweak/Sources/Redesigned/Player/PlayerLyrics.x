@@ -368,6 +368,59 @@ static void presentFullscreen(UIView *host) {
     SGLog(@"redesign player: full screen lyrics up");
 }
 
+// Our own lyrics button, because Spotify's own footer glyph does not take a tap
+// on 9.1.60 and neither does the recognizer put over it. This is a plain UIButton
+// the tweak adds to the player itself, so it takes touches directly, and it calls
+// the same toggle the glyph would have -- the lines come from LRCLIB, the full
+// screen view is the one above. It sits in the empty middle of the footer band,
+// between the glyph on the left and the queue button on the right.
+static char kOwnLyricsButtonKey;
+static __weak UIButton *sg_ownLyricsButton;
+
+@interface SGROwnLyricsToggle : NSObject
++ (instancetype)shared;
+- (void)sgr_toggle:(id)sender;
+@end
+
+@implementation SGROwnLyricsToggle
++ (instancetype)shared {
+    static SGROwnLyricsToggle *t;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ t = [SGROwnLyricsToggle new]; });
+    return t;
+}
+- (void)sgr_toggle:(id)sender {
+    SGRPlayerToggleLyrics();
+}
+@end
+
+static void ensureOwnLyricsButton(UIView *host) {
+    UIButton *button = sg_ownLyricsButton;
+    if (!button) {
+        button = [UIButton buttonWithType:UIButtonTypeSystem];
+        [button setTitle:@"Lyrics" forState:UIControlStateNormal];
+        button.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+        [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        button.backgroundColor = [UIColor colorWithWhite:1 alpha:0.18];
+        button.layer.cornerRadius = 18;
+        button.layer.borderWidth = 0.5;
+        button.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.35].CGColor;
+        button.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 16);
+        [button sizeToFit];
+        [button addTarget:[SGROwnLyricsToggle shared] action:@selector(sgr_toggle:) forControlEvents:UIControlEventTouchUpInside];
+        [host addSubview:button];
+        objc_setAssociatedObject(host, &kOwnLyricsButtonKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        sg_ownLyricsButton = button;
+        SGLog(@"redesign player: our own lyrics button added");
+    }
+    // Bottom center, in the empty middle of the footer band, above the home indicator.
+    CGSize size = button.bounds.size;
+    CGFloat h = MAX(size.height, 36);
+    CGFloat y = host.bounds.size.height - host.safeAreaInsets.bottom - h - 10;
+    button.frame = CGRectMake((host.bounds.size.width - size.width) / 2, y, size.width, h);
+    [host bringSubviewToFront:button];
+}
+
 #pragma mark - opening and closing
 
 BOOL SGRPlayerLyricsAvailable(void) {
@@ -806,6 +859,7 @@ static void replace(void) {
         [host addGestureRecognizer:[SGRPlayerLyricsGlyphTap new]];
         SGLog(@"redesign player: the lyrics have the player's view %.0fx%.0f", host.bounds.size.width, host.bounds.size.height);
     }
+    ensureOwnLyricsButton(host);
     replace();
 }
 
