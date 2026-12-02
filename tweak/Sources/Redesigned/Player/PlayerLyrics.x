@@ -510,6 +510,10 @@ static void dismissFullscreen(void) {
     [[SGRFullscreenControls shared] stop];
     [sg_fullscreen removeFromSuperview];
     sg_fullscreen = nil;
+    sg_inlineCover.alpha = 1;
+    sg_inlineCover = nil;
+    SGRPlayerSetCoverHidden(NO);
+    if (sg_ownLyricsButton) sg_ownLyricsButton.alpha = 1;
 }
 
 static void presentFullscreen(UIView *host) {
@@ -1029,6 +1033,99 @@ static void setAlone(BOOL alone, BOOL animated) {
     SGLog(@"redesign player: the lines %@", alone ? @"on their own" : @"with the controls");
 }
 
+// The lyrics inline in the player, in place of the cover art, while Spotify's own
+// player UI stays where it is. After a while with no touch they give way to the
+// full screen lyrics. The big cover is found the same way coverFrameFallbackIn
+// finds it (the tilt view is not tracked on 9.1.60), and hidden by its own alpha,
+// since SGRPlayerSetCoverHidden also goes through the tilt view.
+static __weak UIImageView *sg_inlineCover;
+static __weak UIView *sg_inlineHolder;
+static NSTimer *sg_inlineTimer;
+static BOOL sg_inline;
+
+static UIImageView *coverImageViewIn(UIView *host) {
+    __block UIImageView *best = nil;
+    __block CGFloat bestArea = 0;
+    SGForEachView(host, ^(UIView *view) {
+        if (![view isKindOfClass:UIImageView.class]) return;
+        CGRect frame = [view convertRect:view.bounds toView:host];
+        CGFloat w = frame.size.width, h = frame.size.height;
+        if (w < 200 || w > 400 || h < 200 || h > 400) return;
+        if (w / h < 0.8 || w / h > 1.25) return;
+        if (CGRectGetMinY(frame) > host.bounds.size.height * 0.6) return;
+        CGFloat area = w * h;
+        if (area > bestArea) { bestArea = area; best = (UIImageView *)view; }
+    });
+    return best;
+}
+
+static void dismissInline(void) {
+    [sg_inlineTimer invalidate];
+    sg_inlineTimer = nil;
+    [sg_inlineHolder removeFromSuperview];
+    sg_inlineHolder = nil;
+    sg_inline = NO;
+    sg_inlineCover.alpha = 1;
+    sg_inlineCover = nil;
+    SGRPlayerSetCoverHidden(NO);
+    if (sg_ownLyricsButton) sg_ownLyricsButton.alpha = 1;
+}
+
+static BOOL presentInline(UIView *host) {
+    UIImageView *coverView = coverImageViewIn(host);
+    if (!coverView) return NO;
+    CGRect cover = [host convertRect:coverView.bounds fromView:coverView];
+    if (CGRectIsNull(cover) || cover.size.width < 200 || cover.size.height < 200) return NO;
+
+    // Hide the big cover; the lines take its place.
+    sg_inlineCover = coverView;
+    coverView.alpha = 0;
+    SGRPlayerSetCoverHidden(YES);
+
+    UIView *holder = [[UIView alloc] initWithFrame:cover];
+    holder.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [host addSubview:holder];
+    [host bringSubviewToFront:holder];
+
+    // A small cover at the top left to tap to go back to the player, as in Chroma.
+    UIButton *back = [UIButton buttonWithType:UIButtonTypeCustom];
+    UIImage *art = SGRNowPlayingArtwork(NULL, NULL);
+    if (art) [back setImage:art forState:UIControlStateNormal];
+    back.imageView.contentMode = UIViewContentModeScaleAspectFill;
+    back.frame = CGRectMake(0, 0, 56, 56);
+    back.layer.cornerRadius = 8;
+    back.clipsToBounds = YES;
+    [back addTarget:[SGRFullscreenCloser shared] action:@selector(sgr_close:) forControlEvents:UIControlEventTouchUpInside];
+    [holder addSubview:back];
+
+    UIView *stage = [[UIView alloc] initWithFrame:CGRectMake(0, 64, cover.size.width, cover.size.height - 64)];
+    stage.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [holder addSubview:stage];
+    SGRKaraokeView *lyrics = [[SGRKaraokeView alloc] initWithFrame:stage.bounds];
+    lyrics.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    lyrics.keepsSing = YES;
+    [stage addSubview:lyrics];
+    [lyrics syncSiblings];
+
+    sg_inlineHolder = holder;
+    sg_inline = YES;
+    if (sg_ownLyricsButton) sg_ownLyricsButton.alpha = 0;
+
+    // With no touch for a while, the player UI fades and the full screen lyrics take over.
+    __weak UIView *weakHost = host;
+    sg_inlineTimer = [NSTimer scheduledTimerWithTimeInterval:kFullscreenControlsHideAfter repeats:NO block:^(NSTimer *timer) {
+        UIView *h = weakHost;
+        if (!h || !sg_inline) return;
+        sg_inlineTimer = nil;
+        [sg_inlineHolder removeFromSuperview];
+        sg_inlineHolder = nil;
+        sg_inline = NO;
+        // The cover stays hidden and the pill stays hidden: the lyrics are still up, now full screen.
+        presentFullscreen(h);
+    }];
+    return YES;
+}
+
 static void setOpen(BOOL open, BOOL animated) {
     // The full screen lyrics go on the player view our Lyrics button sits on, not
     // on sg_host: sg_host is the NowPlayingViewController's view, which is not the
@@ -1040,11 +1137,14 @@ static void setOpen(BOOL open, BOOL animated) {
         SGLog(@"redesign player: the lyrics were asked for before the player laid out");
         return;
     }
-    // The full screen lyrics (Taurus-style) need no measurement of the player, so
-    // they open wherever the overlay's geometry could not be read (9.1.60).
+    // The lyrics go inline in the player first, in place of the cover, with
+    // Spotify's own player UI still in place; the full screen lyrics are the
+    // fallback wherever the cover cannot be found (9.1.60).
     sg_open = open;
     SGRPlayerLyricsChanged();
-    if (open) presentFullscreen(host);
+    if (open) {
+        if (!presentInline(host)) presentFullscreen(host);
+    } else if (sg_inline) dismissInline();
     else dismissFullscreen();
     SGLog(@"redesign player: lyrics %@", open ? @"up" : @"away");
 }
