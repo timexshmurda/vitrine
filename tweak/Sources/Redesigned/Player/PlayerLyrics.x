@@ -66,25 +66,6 @@ static UIView *sg_playerHost(void) {
     return sg_ownLyricsButton.superview ?: sg_host;
 }
 
-// A small on-screen readout of the lyrics layout, so a phone test shows what the
-// overlay measured instead of leaving us to guess. Temporary: remove once the
-// overlay opens reliably.
-static UILabel *sg_diag;
-static void sg_showDiag(UIView *host, NSString *text) {
-    if (!host) return;
-    if (!sg_diag) {
-        sg_diag = [[UILabel alloc] initWithFrame:CGRectMake(8, 44, host.bounds.size.width - 16, 120)];
-        sg_diag.numberOfLines = 0;
-        sg_diag.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
-        sg_diag.textColor = UIColor.whiteColor;
-        sg_diag.backgroundColor = [UIColor colorWithWhite:0 alpha:0.75];
-        sg_diag.layer.cornerRadius = 8;
-        sg_diag.clipsToBounds = YES;
-    }
-    sg_diag.text = text;
-    if (sg_diag.superview != host) [host addSubview:sg_diag];
-    [host bringSubviewToFront:sg_diag];
-}
 static __weak UIViewController *sg_info, *sg_duration, *sg_floating, *sg_header;
 static __weak UIView *sg_titleElement;      // the arranged element view holding the title and the artist
 static __weak UIViewController *sg_player;  // NowPlayingViewController, whose units the controls are
@@ -230,6 +211,9 @@ static CGRect coverFrameFallbackIn(UIView *host) {
         if (w < 200 || w > 400 || h < 200 || h > 400) return;
         if (w / h < 0.8 || w / h > 1.25) return;
         if (CGRectGetMinY(frame) > host.bounds.size.height * 0.6) return;
+        // The cover list pages sideways: the off-screen covers are the same size
+        // but sit far left/right, so only take one that is actually on screen.
+        if (!CGRectIntersectsRect(frame, host.bounds)) return;
         CGFloat area = w * h;
         if (area > bestArea) { bestArea = area; best = frame; }
     });
@@ -762,6 +746,8 @@ static UIImageView *coverImageViewIn(UIView *host) {
         if (w < 200 || w > 400 || h < 200 || h > 400) return;
         if (w / h < 0.8 || w / h > 1.25) return;
         if (CGRectGetMinY(frame) > host.bounds.size.height * 0.6) return;
+        // Same as coverFrameFallbackIn: only the cover actually on screen.
+        if (!CGRectIntersectsRect(frame, host.bounds)) return;
         CGFloat area = w * h;
         if (area > bestArea) { bestArea = area; best = (UIImageView *)view; }
     });
@@ -796,18 +782,9 @@ static void setOpen(BOOL open, BOOL animated) {
         if (sg_ownLyricsButton) sg_ownLyricsButton.alpha = 0;
         replace();
         restartRest();
-        SGRLyricsLayout dl = layoutIn(host);
-        sg_showDiag(host, [NSString stringWithFormat:@"host %.0fx%.0f btnHost %@\ninfo %@ dur %@ title %@\ncover %.0fx%.0f ok %@ stageH %.0f lift %.0f\nlines %@ overlay %@",
-            host.bounds.size.width, host.bounds.size.height,
-            sg_ownLyricsButton.superview ? @"Y" : @"N",
-            sg_info.viewIfLoaded ? @"Y" : @"N", sg_duration.viewIfLoaded ? @"Y" : @"N", sg_titleElement ? @"Y" : @"N",
-            dl.cover.size.width, dl.cover.size.height, dl.ok ? @"Y" : @"N", dl.stage.size.height, dl.lift,
-            SGKaraokeLinesForTrack(SGKaraokePlayingTrack()) ? @"Y" : @"N",
-            NSStringFromCGRect(overlay.frame)]);
     } else {
         SGRPlayerLyricsOverlay *overlay = objc_getAssociatedObject(host, &kOverlayKey);
         [overlay removeFromSuperview];
-        if (sg_diag) [sg_diag removeFromSuperview];
         // replace() with sg_open NO puts the title row and the floating chips back.
         replace();
         SGRPlayerCoverList().alpha = 1;
