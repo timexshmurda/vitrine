@@ -308,6 +308,11 @@ static void placeTitleRow(SGRLyricsLayout l) {
 // them to the player clock.
 static char kFullscreenKey;
 static __weak UIView *sg_fullscreen;   // the container, on the host
+static __weak UIButton *sg_ownLyricsButton;   // our own Lyrics pill, declared here so dismissFullscreen can use it
+static __weak UIImageView *sg_inlineCover;   // the big cover hidden while the lines are inline
+static __weak UIView *sg_inlineHolder;   // the holder for the inline lines, on the host
+static NSTimer *sg_inlineTimer;   // the timer that gives way to the full screen lyrics
+static BOOL sg_inline;   // the lines are inline in the player, in place of the cover
 
 // The object that closes the full screen lyrics, shared so the close button has a target.
 @interface SGRFullscreenCloser : NSObject
@@ -627,7 +632,6 @@ static void presentFullscreen(UIView *host) {
 // screen view is the one above. It sits in the empty middle of the footer band,
 // between the glyph on the left and the queue button on the right.
 static char kOwnLyricsButtonKey;
-static __weak UIButton *sg_ownLyricsButton;
 
 @interface SGROwnLyricsToggle : NSObject
 + (instancetype)shared;
@@ -1038,11 +1042,6 @@ static void setAlone(BOOL alone, BOOL animated) {
 // full screen lyrics. The big cover is found the same way coverFrameFallbackIn
 // finds it (the tilt view is not tracked on 9.1.60), and hidden by its own alpha,
 // since SGRPlayerSetCoverHidden also goes through the tilt view.
-static __weak UIImageView *sg_inlineCover;
-static __weak UIView *sg_inlineHolder;
-static NSTimer *sg_inlineTimer;
-static BOOL sg_inline;
-
 static UIImageView *coverImageViewIn(UIView *host) {
     __block UIImageView *best = nil;
     __block CGFloat bestArea = 0;
