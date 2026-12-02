@@ -57,6 +57,7 @@ static const NSTimeInterval kRest = 4;
 
 static char kOverlayKey, kPlateKey, kTitleKey, kStackKey;
 static BOOL sg_open;
+static BOOL sg_wantOpen;               // the glyph was tapped while the lines were still coming in
 static BOOL sg_moving;                      // the transition is in flight, so no layout pass may re-place it
 static __weak UIView *sg_host;              // SPTNowPlayingView
 static __weak UIViewController *sg_info, *sg_duration, *sg_floating, *sg_header;
@@ -561,7 +562,8 @@ static void restartRest(void) {
         if (!glyph && [view isKindOfClass:SGRGlyphButton.class]
             && [((SGRGlyphButton *)view).accessibilityLabel isEqualToString:@"Lyrics"]) glyph = (SGRGlyphButton *)view;
     });
-    if (!glyph || !glyph.window || !glyph.enabled) return;
+    // The glyph may be dimmed while the lines are still coming in: the tap still asks for them.
+    if (!glyph || !glyph.window) return;
     CGPoint point = [self locationInView:host];
     CGRect frame = [glyph convertRect:glyph.bounds toView:host];
     if (CGRectContainsPoint(CGRectInset(frame, -8, -8), point)) SGRPlayerToggleLyrics();
@@ -727,8 +729,22 @@ static void setOpen(BOOL open, BOOL animated) {
 }
 
 void SGRPlayerToggleLyrics(void) {
-    if (!sg_open && !SGRPlayerLyricsAvailable()) return;
-    setOpen(!sg_open, YES);
+    if (sg_open) {
+        sg_wantOpen = NO;
+        setOpen(NO, YES);
+        return;
+    }
+    if (SGRPlayerLyricsAvailable()) {
+        setOpen(YES, YES);
+        return;
+    }
+    // No lines yet: ask for them, and open when they arrive (linesKept: below). Spotify's own
+    // fetch is what the lines usually come in on, and on some versions it never runs while the
+    // redesign hides its lyrics page, so the glyph asks outright instead of staying dead.
+    NSString *track = SGKaraokePlayingTrack();
+    if (!track) return;
+    sg_wantOpen = YES;
+    SGKaraokeRequestLyrics(track);
 }
 
 // A layout pass, a new track or a turn of the phone: the state is put back where it belongs without
@@ -909,6 +925,13 @@ static void durationUnitLaidOut(UIViewController *unit) {
     if (SGRPlayerLyricsAvailable()) SGRPlayerLyricsChanged();
     else [self closeIfNone];
     SGRPlayerLandscapeLinesChanged();
+    // The glyph was tapped while the lines were still coming in: open now that they are here.
+    if (sg_wantOpen && SGRPlayerLyricsAvailable()) {
+        sg_wantOpen = NO;
+        setOpen(YES, YES);
+    } else if (sg_wantOpen && !SGKaraokeLooking(SGKaraokePlayingTrack())) {
+        sg_wantOpen = NO;   // the look ended with none: nothing to open
+    }
 }
 
 - (BOOL)none {
