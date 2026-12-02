@@ -405,7 +405,6 @@ static void ensureOwnLyricsButton(UIView *host) {
         button.layer.cornerRadius = 18;
         button.layer.borderWidth = 0.5;
         button.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.35].CGColor;
-        button.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 16);
         [button sizeToFit];
         [button addTarget:[SGROwnLyricsToggle shared] action:@selector(sgr_toggle:) forControlEvents:UIControlEventTouchUpInside];
         [host addSubview:button];
@@ -414,10 +413,13 @@ static void ensureOwnLyricsButton(UIView *host) {
         SGLog(@"redesign player: our own lyrics button added");
     }
     // Bottom center, in the empty middle of the footer band, above the home indicator.
+    // The width adds 16pt of padding each side of the title (no contentEdgeInsets:
+    // it is deprecated and the build treats that as an error).
     CGSize size = button.bounds.size;
+    CGFloat w = size.width + 32;
     CGFloat h = MAX(size.height, 36);
     CGFloat y = host.bounds.size.height - host.safeAreaInsets.bottom - h - 10;
-    button.frame = CGRectMake((host.bounds.size.width - size.width) / 2, y, size.width, h);
+    button.frame = CGRectMake((host.bounds.size.width - w) / 2, y, w, h);
     [host bringSubviewToFront:button];
 }
 
