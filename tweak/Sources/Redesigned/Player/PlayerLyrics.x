@@ -298,11 +298,13 @@ static void placeTitleRow(SGRLyricsLayout l) {
     clipTitle(title, room);
 }
 
-// The full screen lyrics, the way Taurus does them: the karaoke view fills the
-// player over a dark scrim, with a close button. No measurement of the player is
-// needed -- no cover frame, no title row, no progress bar -- so it opens wherever
-// the overlay's geometry could not be read (9.1.60). The karaoke view reads the
-// track's lines itself (Shared/Lyrics) and syncs them to the player clock.
+// The full screen lyrics, the way Chroma does them: the cover art, heavily blurred
+// and darkened, is the background, with the small cover, title and artist in a header
+// at the top and the karaoke lines below it. Tapping the small cover goes back to the
+// player. No measurement of the player is needed -- no cover frame, no title row, no
+// progress bar -- so it opens wherever the overlay's geometry could not be read
+// (9.1.60). The karaoke view reads the track's lines itself (Shared/Lyrics) and syncs
+// them to the player clock.
 static char kFullscreenKey;
 static __weak UIView *sg_fullscreen;   // the container, on the host
 
@@ -333,8 +335,28 @@ static void presentFullscreen(UIView *host) {
     if (sg_fullscreen) return;
     UIView *container = [[UIView alloc] initWithFrame:host.bounds];
     container.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    container.backgroundColor = [UIColor colorWithWhite:0 alpha:0.85];
+    // Opaque: the player must not show through and overlap the lines. The cover art,
+    // heavily blurred and darkened, is the background the way Chroma does it.
+    container.backgroundColor = UIColor.blackColor;
+    UIImage *art = SGRNowPlayingArtwork(NULL, NULL);
+    if (art) {
+        UIImageView *bg = [[UIImageView alloc] initWithFrame:container.bounds];
+        bg.image = art;
+        bg.contentMode = UIViewContentModeScaleAspectFill;
+        bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [container addSubview:bg];
+        UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
+        blur.frame = container.bounds;
+        blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [container addSubview:blur];
+        UIView *dim = [[UIView alloc] initWithFrame:container.bounds];
+        dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.30];
+        dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [container addSubview:dim];
+    }
     container.accessibilityLabel = @"Lyrics";
+
+    CGFloat top = host.safeAreaInsets.top + 12;
 
     // Close button, top trailing in the safe area.
     UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -343,15 +365,49 @@ static void presentFullscreen(UIView *host) {
     [close setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
     [close sizeToFit];
     CGRect cb = close.bounds;
-    CGFloat top = host.safeAreaInsets.top + 12;
     close.frame = CGRectMake(host.bounds.size.width - host.safeAreaInsets.right - cb.size.width - 16,
                              top, cb.size.width, cb.size.height);
     close.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
     [close addTarget:[SGRFullscreenCloser shared] action:@selector(sgr_close:) forControlEvents:UIControlEventTouchUpInside];
     [container addSubview:close];
 
-    // The lines fill the player under the close button and above the home indicator.
-    CGRect stage = UIEdgeInsetsInsetRect(host.bounds, UIEdgeInsetsMake(top + cb.size.height + 8,
+    // Header: the cover art, small at the top left, with the title and artist beside
+    // it. Tapping the cover goes back: the big cover comes back and the lyrics leave.
+    CGFloat coverSide = 56;
+    UIButton *cover = [UIButton buttonWithType:UIButtonTypeCustom];
+    cover.frame = CGRectMake(SGRSideMargin, top, coverSide, coverSide);
+    cover.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
+    if (art) [cover setImage:art forState:UIControlStateNormal];
+    cover.imageView.contentMode = UIViewContentModeScaleAspectFill;
+    cover.layer.cornerRadius = 8;
+    cover.clipsToBounds = YES;
+    [cover addTarget:[SGRFullscreenCloser shared] action:@selector(sgr_close:) forControlEvents:UIControlEventTouchUpInside];
+    [container addSubview:cover];
+
+    SPTPlayerState *state = SGPlayerState();
+    NSString *titleText = state.track.trackTitle ?: @"";
+    NSString *artistText = state.track.artistName ?: @"";
+    CGFloat textX = SGRSideMargin + coverSide + 12;
+    CGFloat textW = CGRectGetMinX(close.frame) - 12 - textX;
+    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(textX, top + 4, textW, 26)];
+    titleLabel.font = [UIFont systemFontOfSize:20 weight:UIFontWeightBold];
+    titleLabel.textColor = UIColor.whiteColor;
+    titleLabel.text = titleText;
+    titleLabel.numberOfLines = 1;
+    titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    titleLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleBottomMargin;
+    [container addSubview:titleLabel];
+    UILabel *artistLabel = [[UILabel alloc] initWithFrame:CGRectMake(textX, top + 30, textW, 20)];
+    artistLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
+    artistLabel.textColor = [UIColor colorWithWhite:1 alpha:0.7];
+    artistLabel.text = artistText;
+    artistLabel.numberOfLines = 1;
+    artistLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    artistLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleBottomMargin;
+    [container addSubview:artistLabel];
+
+    // The lines fill the player under the header and above the home indicator.
+    CGRect stage = UIEdgeInsetsInsetRect(host.bounds, UIEdgeInsetsMake(top + coverSide + 16,
                                                                         SGRSideMargin,
                                                                         host.safeAreaInsets.bottom + 8,
                                                                         SGRSideMargin));
