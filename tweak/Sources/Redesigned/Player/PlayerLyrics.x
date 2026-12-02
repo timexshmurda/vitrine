@@ -332,187 +332,11 @@ static BOOL sg_inline;   // the lines are inline in the player, in place of the 
 }
 @end
 
-// The full screen lyrics controls: the progress bar and the play controls at the
-// bottom, the way Chroma shows them when the lyrics open. They fade away on their
-// own after 25 seconds, and a tap anywhere brings them back.
+// How long the lines stay inline in the player before the player UI fades and
+// the full screen lyrics take over.
 static const NSTimeInterval kFullscreenControlsHideAfter = 25;
-static const CGFloat kFullscreenControlsHeight = 100;
-
-static UIImage *fullscreenSymbol(NSString *name, CGFloat size) {
-    return [UIImage systemImageNamed:name withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:size weight:UIImageSymbolWeightSemibold]];
-}
-
-static NSString *fullscreenTime(double seconds) {
-    if (!(seconds >= 0)) seconds = 0;
-    NSInteger total = (NSInteger)round(seconds);
-    return [NSString stringWithFormat:@"%ld:%02ld", (long)(total / 60), (long)(total % 60)];
-}
-
-@interface SGRFullscreenControls : NSObject
-+ (instancetype)shared;
-@property (nonatomic, weak) UIView *box;
-@property (nonatomic, weak) UISlider *slider;
-@property (nonatomic, weak) UILabel *elapsed, *remaining;
-@property (nonatomic, weak) UIButton *playPause;
-@property (nonatomic, strong) NSTimer *tick;
-@property (nonatomic) NSTimeInterval idle;
-- (void)buildIn:(UIView *)container host:(UIView *)host;
-- (void)start;
-- (void)stop;
-- (void)show;
-- (void)tick:(NSTimer *)timer;
-- (void)sgr_togglePlay:(id)sender;
-- (void)sgr_next:(id)sender;
-- (void)sgr_prev:(id)sender;
-- (void)sgr_seek:(id)sender;
-- (void)sgr_tap:(id)sender;
-@end
-
-@implementation SGRFullscreenControls
-+ (instancetype)shared {
-    static SGRFullscreenControls *controls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ controls = [SGRFullscreenControls new]; });
-    return controls;
-}
-
-- (void)buildIn:(UIView *)container host:(UIView *)host {
-    CGFloat y = host.bounds.size.height - host.safeAreaInsets.bottom - kFullscreenControlsHeight;
-    UIView *box = [[UIView alloc] initWithFrame:CGRectMake(0, y, host.bounds.size.width, kFullscreenControlsHeight)];
-    box.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin;
-    [container addSubview:box];
-    self.box = box;
-
-    UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(SGRSideMargin, 0, host.bounds.size.width - 2 * SGRSideMargin, 30)];
-    slider.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    slider.minimumTrackTintColor = UIColor.whiteColor;
-    slider.maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:0.3];
-    slider.thumbTintColor = UIColor.whiteColor;
-    [slider addTarget:self action:@selector(sgr_seek:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
-    [box addSubview:slider];
-    self.slider = slider;
-
-    UILabel *elapsed = [[UILabel alloc] initWithFrame:CGRectMake(SGRSideMargin, 28, 60, 14)];
-    elapsed.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
-    elapsed.textColor = [UIColor colorWithWhite:1 alpha:0.7];
-    elapsed.text = @"0:00";
-    [box addSubview:elapsed];
-    self.elapsed = elapsed;
-
-    UILabel *remaining = [[UILabel alloc] initWithFrame:CGRectMake(host.bounds.size.width - SGRSideMargin - 60, 28, 60, 14)];
-    remaining.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
-    remaining.textColor = [UIColor colorWithWhite:1 alpha:0.7];
-    remaining.textAlignment = NSTextAlignmentRight;
-    remaining.text = @"-0:00";
-    remaining.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
-    [box addSubview:remaining];
-    self.remaining = remaining;
-
-    CGFloat midY = 46, midX = host.bounds.size.width / 2;
-    UIButton *prev = [UIButton buttonWithType:UIButtonTypeSystem];
-    [prev setImage:fullscreenSymbol(@"backward.fill", 26) forState:UIControlStateNormal];
-    prev.tintColor = UIColor.whiteColor;
-    prev.frame = CGRectMake(midX - 28 - 32 - 44, midY, 44, 48);
-    prev.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
-    [prev addTarget:self action:@selector(sgr_prev:) forControlEvents:UIControlEventTouchUpInside];
-    [box addSubview:prev];
-
-    UIButton *playPause = [UIButton buttonWithType:UIButtonTypeSystem];
-    [playPause setImage:fullscreenSymbol(@"pause.fill", 30) forState:UIControlStateNormal];
-    playPause.tintColor = UIColor.whiteColor;
-    playPause.frame = CGRectMake(midX - 28, midY, 56, 48);
-    playPause.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
-    [playPause addTarget:self action:@selector(sgr_togglePlay:) forControlEvents:UIControlEventTouchUpInside];
-    [box addSubview:playPause];
-    self.playPause = playPause;
-
-    UIButton *next = [UIButton buttonWithType:UIButtonTypeSystem];
-    [next setImage:fullscreenSymbol(@"forward.fill", 26) forState:UIControlStateNormal];
-    next.tintColor = UIColor.whiteColor;
-    next.frame = CGRectMake(midX + 28 + 32, midY, 44, 48);
-    next.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
-    [next addTarget:self action:@selector(sgr_next:) forControlEvents:UIControlEventTouchUpInside];
-    [box addSubview:next];
-
-    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(sgr_tap:)];
-    tap.cancelsTouchesInView = NO;
-    [container addGestureRecognizer:tap];
-}
-
-- (void)start {
-    [self stop];
-    self.idle = 0;
-    self.box.alpha = 1;
-    self.tick = [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
-    [self tick:nil];
-}
-
-- (void)stop {
-    [self.tick invalidate];
-    self.tick = nil;
-}
-
-- (void)show {
-    self.idle = 0;
-    [UIView animateWithDuration:0.3 animations:^{ self.box.alpha = 1; }];
-}
-
-- (void)tick:(NSTimer *)timer {
-    SPTPlayerState *state = SGPlayerState();
-    id<SPTPlayer> player = (id<SPTPlayer>)SGPlayer();
-    if (!state || !player) return;
-    double duration = state.duration, position = state.position;
-    UISlider *slider = self.slider;
-    if (slider && !slider.tracking) {
-        slider.maximumValue = duration > 0 ? (float)duration : 0;
-        slider.value = position > 0 ? (float)position : 0;
-    }
-    self.elapsed.text = fullscreenTime(position);
-    self.remaining.text = [@"-" stringByAppendingString:fullscreenTime(duration - position)];
-    [self.playPause setImage:fullscreenSymbol(state.isPaused ? @"play.fill" : @"pause.fill", 30) forState:UIControlStateNormal];
-    // Fade the controls away on their own after a while, leaving only the lyrics.
-    self.idle += 0.5;
-    if (self.idle >= kFullscreenControlsHideAfter && self.box.alpha > 0) {
-        [UIView animateWithDuration:0.5 animations:^{ self.box.alpha = 0; }];
-    }
-}
-
-- (void)sgr_togglePlay:(id)sender {
-    SPTPlayerState *state = SGPlayerState();
-    id<SPTPlayer> player = (id<SPTPlayer>)SGPlayer();
-    if (!state || !player) return;
-    if (state.isPaused) [player resume:nil]; else [player pause:nil];
-    [self show];
-    [self tick:nil];
-}
-
-- (void)sgr_next:(id)sender {
-    id<SPTPlayer> player = (id<SPTPlayer>)SGPlayer();
-    if (player) [player skipToNextTrack];
-    [self show];
-}
-
-- (void)sgr_prev:(id)sender {
-    id<SPTPlayer> player = (id<SPTPlayer>)SGPlayer();
-    if (player) [player skipToPreviousTrackWithOptions:nil];
-    [self show];
-}
-
-- (void)sgr_seek:(id)sender {
-    UISlider *slider = self.slider;
-    id<SPTPlayer> player = (id<SPTPlayer>)SGPlayer();
-    if (slider && player) [player seekTo:slider.value];
-    [self show];
-}
-
-- (void)sgr_tap:(id)sender {
-    if (self.box.alpha < 1) [self show];
-    else self.idle = 0;
-}
-@end
 
 static void dismissFullscreen(void) {
-    [[SGRFullscreenControls shared] stop];
     [sg_fullscreen removeFromSuperview];
     sg_fullscreen = nil;
     sg_inlineCover.alpha = 1;
@@ -599,7 +423,7 @@ static void presentFullscreen(UIView *host) {
     // The lines fill the player under the header and above the controls. They live
     // in a holder of their own: the karaoke view dims every sibling it shares a
     // parent with, so sharing the container would dim the header and the background.
-    CGFloat stageBottom = host.safeAreaInsets.bottom + kFullscreenControlsHeight + 12;
+    CGFloat stageBottom = host.safeAreaInsets.bottom + 12;
     CGRect stage = UIEdgeInsetsInsetRect(host.bounds, UIEdgeInsetsMake(top + coverSide + 16,
                                                                         SGRSideMargin,
                                                                         stageBottom,
@@ -612,11 +436,6 @@ static void presentFullscreen(UIView *host) {
     lyrics.keepsSing = YES;
     [holder addSubview:lyrics];
     [lyrics syncSiblings];
-
-    // The progress bar and the play controls at the bottom, shown when the lyrics
-    // open and fading away on their own after a while.
-    [[SGRFullscreenControls shared] buildIn:container host:host];
-    [[SGRFullscreenControls shared] start];
 
     [host addSubview:container];
     [host bringSubviewToFront:container];
